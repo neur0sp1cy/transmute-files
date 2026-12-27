@@ -19,10 +19,51 @@ xz, zstd and 7-Zip.
 - FFmpeg is restricted to the input it is given, ImageMagick runs under a
   restrictive policy, LibreOffice uses a throwaway profile with macros
   disabled, and archives are checked for entries that would escape their
-  folder.
+  folder (see [Archives](#archives)).
 - It never runs `sudo` or installs packages.
 
 These measures are best effort. They are not guarantees.
+
+## Archives
+
+Before an archive is extracted or converted, its listing is checked. It is
+refused if an entry has an absolute path or `..`, is a device or another
+special file, or is a link that leads outside, followed through all the other
+links in the archive. Links that form a loop or can't be resolved reliably are
+refused too. When an archive is unpacked, to extract it or on the way to
+another format, the links really on disk are followed and checked again before
+anything is published or packed.
+
+What this does not cover:
+
+- The second check runs after the extraction tool has finished. While it
+  unpacks, only the tool's own protections (libarchive, 7-Zip) keep it from
+  writing somewhere else.
+- In password-protected archives, link targets can't be read before
+  unpacking, so only 7-Zip's protections and the second check apply.
+- Links are checked inside the extracted folder as it was published. Moving
+  parts of it, or adding links to it later, can change where a link leads.
+- A converted archive keeps its links. They stay inside the archive, but
+  another program may unpack it differently.
+
+## Files and permissions
+
+**A converted file can have different permissions from its original.** Most
+results are created by the conversion tool with your system's default
+permissions (your umask), so the result of a private file (`0600`) is often
+readable by other users of the computer (`0644`). Single-file compression
+(GZ, BZ2, XZ, ZST) and extraction start from the stored permissions instead.
+If a result must be private, check its permissions, set a stricter umask, or
+write it into a folder only you can open.
+
+**Temporary files.** Unfinished work is kept in a hidden folder named
+`.transmute-job-…`, next to the result and accessible only to you. It is
+deleted when a job succeeds, fails or is cancelled, but that is not
+guaranteed: if deleting fails, the job reports a `cleanup_failed` warning with
+the path, and after a crash, a forced kill or a power loss the folder stays.
+It can hold unencrypted contents, also of archives you were encrypting or
+decrypting. When no conversion is running, you can delete it. Deleted files
+are not securely erased.
 
 ## External resources
 

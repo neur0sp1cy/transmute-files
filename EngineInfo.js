@@ -3,4 +3,4 @@
 .pragma library
 
 var bundled = "engine/bin/transmute-files"
-var version = "0.6.0"
+var version = "0.6.1"

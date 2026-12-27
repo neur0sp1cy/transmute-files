@@ -123,8 +123,9 @@ format is in the [command reference](CLI.md#convert).
 
 Audio and video show a real percentage (or elapsed time if the length is
 unknown); images, documents and archives show that they are working.
-**Cancel** stops the tool, removes partial output, and keeps what already
-finished.
+**Cancel** stops the tool, removes its temporary files, and keeps what already
+finished. (A crash or a failed cleanup can leave a hidden `.transmute-job-…`
+folder next to the results; see [SECURITY.md](../SECURITY.md#files-and-permissions).)
 
 Results are written next to the originals unless you chose a folder. Existing
 files are never replaced. **Open folder** takes you to them.

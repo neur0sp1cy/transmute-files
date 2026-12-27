@@ -17,8 +17,10 @@ cancel token, validation, no-replace publication):
 
 Before ``bsdtar`` extracts or converts, the archive is listed
 (``bsdtar -tv``) and :func:`safety_problems` refuses it if an entry has an
-absolute path or a ``..`` component, a link points outside the archive, or an
-entry is a device/FIFO/socket. Encrypted archives are refused
+absolute path or a ``..`` component, a link leads outside the archive (followed
+through every other link, see :class:`LinkResolver`), or an entry is a
+device/FIFO/socket. An unpacked folder is checked the same way against the real
+files before it is published or packed again (:func:`iter_tree_problems`). Encrypted archives are refused
 (``encrypted_archive``): bsdtar always gets a fixed dummy passphrase so it
 fails instead of prompting.
 """
@@ -29,7 +31,8 @@ import os
 import posixpath
 import re
 import stat
-from collections.abc import Iterable, Sequence
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -82,6 +85,12 @@ ENCRYPTION_MARKERS = ("passphrase", "encrypted", "decryption")
 MAX_ENTRIES = 200_000
 MAX_UNPACKED_BYTES = 64 * 1024**3
 FREE_SPACE_MARGIN = 256 * 1024**2
+#: Links followed for one path before it counts as a loop (Linux: 40).
+MAX_LINK_HOPS = 40
+#: Longest path looked up for a link (Linux: PATH_MAX).
+MAX_LINK_PATH = 4096
+#: Path components looked at while checking all links of one archive.
+MAX_LINK_STEPS = 2_000_000
 
 
 def levels_apply(target_id: str) -> bool:
@@ -201,21 +210,178 @@ def _escapes(path: str) -> bool:
     return path.startswith("/") or ".." in path.split("/")
 
 
+def _parts(path: str) -> list[str]:
+    return [p for p in path.split("/") if p not in ("", ".")]
+
+
+OUTSIDE = "points outside"
+TOO_COMPLEX = "cannot be checked: the archive's links are too complex"
+
+
+class LinkResolver:
+    """Follows symbolic links one path component at a time, as the kernel
+    does: a link is replaced by its target *before* a following ``..`` is
+    applied. Normalising the text of a target is not enough: with
+    ``sub/up -> ..``, the target ``sub/up/..`` reads like ``sub`` but is the
+    folder above the root.
+
+    ``lookup(path)`` says what is stored at a path below the root whose parent
+    folders are real folders: ``("symlink", target)``, ``("dir", "")``,
+    ``("ambiguous", why)``, or anything else for a file or nothing. The
+    root is the archive's (or the unpacked folder's) top; a step above it is
+    an escape even if the path would come back in, because the folder is
+    renamed when it is published."""
+
+    def __init__(self, lookup: Callable[[str], tuple[str, str]]) -> None:
+        self._lookup = lookup
+        self._steps = 0
+
+    def problem(self, path: str, target: str) -> str | None:
+        """Why the link ``path -> target`` is refused (None: it stays inside).
+        A link to something missing is fine as long as it needs no ``..``
+        beyond the missing name; loops and undecidable targets are refused."""
+        if target.startswith("/"):
+            return OUTSIDE
+        todo = [*reversed(_parts(target)), *reversed(_parts(path)[:-1])]
+        at: list[str] = []
+        hops = 1
+        unresolved = False  # `at` is a file or does not exist
+        while todo:
+            self._steps += 1
+            if self._steps > MAX_LINK_STEPS:
+                return TOO_COMPLEX
+            part = todo.pop()
+            if part == "..":
+                if unresolved:
+                    return "cannot be resolved ('..' after something that is not a folder)"
+                if not at:
+                    return OUTSIDE
+                at.pop()
+                continue
+            if unresolved:
+                continue
+            at.append(part)
+            here = "/".join(at)
+            if len(here) > MAX_LINK_PATH:
+                return "cannot be resolved (the path is too long)"
+            kind, value = self._lookup(here)
+            if kind == "symlink":
+                hops += 1
+                if hops > MAX_LINK_HOPS:
+                    return "is part of a loop or of too long a chain of links"
+                if value.startswith("/"):
+                    return OUTSIDE
+                at.pop()
+                todo.extend(reversed(_parts(value)))
+            elif kind == "ambiguous":
+                return f"cannot be resolved ({here!r} {value})"
+            elif kind != "dir":
+                unresolved = True
+        return None
+
+    def hard_link_problem(self, path: str, target: str) -> str | None:
+        """Why the hard link ``path`` to the stored entry ``target`` is
+        refused. A hard link to a symlink is the same symlink at another
+        place, where its target may lead elsewhere."""
+        if _escapes(_norm(target)):
+            return OUTSIDE
+        parts = _parts(target)
+        for i in range(1, len(parts) + 1):
+            self._steps += 1
+            if self._steps > MAX_LINK_STEPS:
+                return TOO_COMPLEX
+            here = "/".join(parts[:i])
+            if len(here) > MAX_LINK_PATH:
+                return "cannot be resolved (the path is too long)"
+            kind, value = self._lookup(here)
+            if kind == "ambiguous":
+                return f"cannot be resolved ({here!r} {value})"
+            if kind == "symlink":
+                return self.problem(path, value) if i == len(parts) else f"cannot be resolved ({here!r} is a link)"
+            if kind != "dir":
+                break
+        return None
+
+
+def _inventory_lookup(inv: Inventory) -> Callable[[str], tuple[str, str]]:
+    """What the archive stores at a path, for :class:`LinkResolver`. Parent
+    folders may be implied. A hard link to a symlink is that symlink again, at
+    another place. A name stored as different things is ambiguous: which one
+    counts depends on the program that unpacks it."""
+    targets: dict[str, set[str]] = {}
+    dirs: set[str] = set()
+    others: set[str] = set()
+    for e in inv.entries:
+        path = "/".join(_parts(e.name))
+        original = targets.get("/".join(_parts(e.link or ""))) if e.kind == "hardlink" else None
+        if e.kind == "dir":
+            dirs.add(path)
+        elif e.kind == "symlink" and e.link is not None:
+            targets.setdefault(path, set()).add(e.link)
+        elif original:
+            targets.setdefault(path, set()).update(original)
+        else:
+            others.add(path)
+    names = sorted({*targets, *dirs, *others})
+
+    def is_dir(path: str) -> bool:
+        i = bisect_left(names, path + "/")
+        return path in dirs or (i < len(names) and names[i].startswith(path + "/"))
+
+    def lookup(path: str) -> tuple[str, str]:
+        found = targets.get(path)
+        if found is None:
+            return ("dir", "") if is_dir(path) else ("other", "")
+        if len(found) > 1 or path in others or is_dir(path):
+            return "ambiguous", "is stored more than once, as different things"
+        return "symlink", next(iter(found))
+
+    return lookup
+
+
+def _tree_lookup(root_fd: int) -> Callable[[str], tuple[str, str]]:
+    """What is on disk at a path below ``root_fd``, for :class:`LinkResolver`
+    (which passes only paths whose parents are real folders)."""
+    def lookup(path: str) -> tuple[str, str]:
+        try:
+            mode = os.stat(path, dir_fd=root_fd, follow_symlinks=False).st_mode
+            if stat.S_ISLNK(mode):
+                return "symlink", os.readlink(path, dir_fd=root_fd)
+        except FileNotFoundError:
+            return "missing", ""
+        except OSError as exc:
+            return "ambiguous", f"cannot be read: {exc.strerror}"
+        return ("dir", "") if stat.S_ISDIR(mode) else ("other", "")
+
+    return lookup
+
+
+#: How ``bsdtar -tv`` separates a link's name from its target.
+_LINK_SEPARATOR = {"symlink": " -> ", "hardlink": " link to "}
+
+
 def safety_problems(inv: Inventory) -> list[str]:
-    """Why extracting or converting this archive is refused (empty: safe)."""
+    """Why extracting or converting this archive is refused (empty: no
+    problem found). Decided from the listing alone; an unpacked folder is
+    checked again on disk (:func:`iter_tree_problems`)."""
     problems: list[str] = []
+    links = LinkResolver(_inventory_lookup(inv))
     for e in inv.entries:
         name = _norm(e.name) if not e.name.startswith("/") else e.name
         if _escapes(name):
             problems.append(f"entry {e.name!r} would be written outside the destination folder")
         elif e.kind in ("fifo", "char", "block", "socket", "other"):
             problems.append(f"entry {e.name!r} is a {e.kind} (special file), which TRANSMUTE does not unpack")
-        elif e.kind == "symlink" and e.link is not None:
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), e.link))
-            if e.link.startswith("/") or target == ".." or target.startswith("../"):
-                problems.append(f"link {e.name!r} -> {e.link!r} points outside the archive")
-        elif e.kind == "hardlink" and e.link is not None and _escapes(_norm(e.link)):
-            problems.append(f"hard link {e.name!r} -> {e.link!r} points outside the archive")
+        elif e.link is not None and _LINK_SEPARATOR.get(e.kind, "\0") in e.name:
+            # "a -> b -> c": the listing does not say where the name ends.
+            problems.append(f"link {e.name!r} -> {e.link!r} cannot be read reliably (its name or target contains "
+                            f"{_LINK_SEPARATOR[e.kind].strip()!r})")
+        elif e.kind in _LINK_SEPARATOR and e.link is not None:
+            hard = e.kind == "hardlink"
+            why = links.hard_link_problem(name, e.link) if hard else links.problem(name, e.link)
+            if why:
+                problems.append(f"{'hard link' if hard else 'link'} {e.name[:200]!r} -> {e.link[:200]!r} {why}"
+                                + (" the archive" if why == OUTSIDE else ""))
         if len(problems) >= 5:
             break
     return problems
@@ -466,19 +632,27 @@ def summarize(inv: Inventory, compressed_bytes: int | None) -> dict[str, Any]:
             "ratio": ratio, "top_level": [n for n, _ in inv.top_level()][:20]}
 
 
-def iter_tree_problems(root_fd: int, inventory_names: Iterable[str] = ()) -> list[str]:
-    """Problems in an extracted tree: anything that is not a regular file,
-    directory or a symlink staying inside the tree."""
+def iter_tree_problems(root_fd: int) -> list[str]:
+    """Problems in an unpacked tree: anything that is not a regular file, a
+    folder or a symlink that stays inside the tree when followed through the
+    links really on disk (:class:`LinkResolver`), and folders that cannot be
+    looked into. Runs after the tool has finished: it decides what is
+    published or packed again, not what the tool may write meanwhile."""
     problems: list[str] = []
-    for dirpath, dirnames, filenames, dirfd in os.fwalk(".", dir_fd=root_fd, follow_symlinks=False):
+    links = LinkResolver(_tree_lookup(root_fd))
+
+    def unreadable(exc: OSError) -> None:
+        problems.append(f"folder {exc.filename!r} cannot be checked: {exc.strerror}")
+
+    for dirpath, dirnames, filenames, dirfd in os.fwalk(".", dir_fd=root_fd, follow_symlinks=False,
+                                                        onerror=unreadable):
         for name in dirnames + filenames:
             rel = posixpath.normpath(posixpath.join(dirpath, name))
             st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
             if stat.S_ISLNK(st.st_mode):
-                target = os.readlink(name, dir_fd=dirfd)
-                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
-                if target.startswith("/") or resolved == ".." or resolved.startswith("../"):
-                    problems.append(f"link {rel} points outside the folder")
+                why = links.problem(rel, os.readlink(name, dir_fd=dirfd))
+                if why:
+                    problems.append(f"link {rel} {why}" + (" the folder" if why == OUTSIDE else ""))
             elif not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
                 problems.append(f"{rel} is a special file")
             if len(problems) >= 5:

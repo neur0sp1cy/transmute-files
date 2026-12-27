@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.6.1
+
+Security fix. Update if you extract or convert archives from other people.
+
+**Fixed**
+
+- An archive could combine several symbolic links so that one of them led
+  outside the extracted folder, although each looked harmless by itself.
+  0.6.0 published such a folder: opening the link reached files next to the
+  folder or further up. We did not observe files being written outside the
+  folder. Links are now followed step by step through every other link, first
+  in the archive's listing and again in the unpacked files, before anything
+  is published or packed again.
+- Archives are now also refused when a link is part of a loop, or can't be
+  resolved reliably. Ordinary links that stay inside the folder keep working;
+  some unusual ones are now refused although they lead nowhere outside (for
+  example a `..` after a name that doesn't exist, or a link whose name or
+  target contains ` -> `).
+
+**Documentation**
+
+- The permissions of converted files, and what can remain after a crash or a
+  failed cleanup, are now described accurately. See [SECURITY.md](SECURITY.md).
+
+**Known limitations** (not new security problems)
+
+- An archive with a single folder whose link leads to the archive's top can be
+  converted, but the result, like the original, is refused on extraction. See
+  [docs/CLI.md](docs/CLI.md#converting-archives).
+- If an archive contains a folder without read permission, the job is refused
+  and its hidden temporary folder may be left behind. The `cleanup_failed`
+  warning gives its path.
+
 ## 0.6.0
 
 First public release of TRANSMUTE Files.

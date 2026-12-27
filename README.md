@@ -59,7 +59,7 @@ formats they can't produce.
   one fails, the rest continue, and you can retry just the failed ones.
 - **Quality presets.** High, Balanced or Small, instead of codec settings.
 - **Progress and cancel.** Video and audio show real progress. Cancel stops
-  the tools and leaves no half-written files.
+  the tools, and a half-written result is never put in place.
 - **The ledger.** Each file shows its original size, its real converted size
   and the difference.
 - **The inspector.** Select a file in the dashboard to see a preview (images),
@@ -76,7 +76,11 @@ formats they can't produce.
 - **Existing files are never overwritten.** If `photo.webp` exists, the new
   file is called `photo (1).webp`.
 - **Results are checked before you see them.** Each one is written to a
-  private temporary folder, checked, and only then put in place.
+  private temporary folder, checked, and only then put in place. That folder
+  is removed afterwards, but a crash can leave it behind.
+
+Permissions are not copied: a converted file can be readable by other users of
+your computer even if the original wasn't. [Details](SECURITY.md#files-and-permissions)
 
 ## Encrypted archives
 

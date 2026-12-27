@@ -1,8 +1,8 @@
 {
   "api": 1,
-  "core_version": "0.6.0",
+  "core_version": "0.6.1",
   "name": "transmute-files",
   "plugin_id": "io.github.neur0sp1cy.transmute.files",
   "requires_python": ">=3.11",
-  "version": "0.6.0"
+  "version": "0.6.1"
 }

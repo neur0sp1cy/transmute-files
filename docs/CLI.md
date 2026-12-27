@@ -39,7 +39,11 @@ transmute-files [--help] [--version] [--json] COMMAND ...
   `photo.webp`, `photo (1).webp`, `photo (2).webp`, …
 - **Results are checked before they appear.** Each is written in a private
   temporary folder, validated, then moved into place. A failed or cancelled
-  job leaves nothing behind.
+  job publishes nothing and removes its temporary folder. If that fails you
+  get a `cleanup_failed` warning; after a crash or `SIGKILL` a hidden
+  `.transmute-job-…` folder can remain, possibly with unencrypted contents.
+- **Permissions can differ from the original's.** They depend on your umask
+  and on the tool, so the result of a private file can be readable by others.
 - **Where results go:** next to each input, or into `--output-dir DIR`, which
   must already exist.
 - **Input formats come from the file name extension**, and the content must
@@ -337,9 +341,14 @@ transmute-files extract server.log.gz
 ```
 
 Archives with entries that would land outside the destination (absolute
-paths, `..`, outward links) or that contain device files are refused
-(`unsafe_archive`). So is an unpacked size that doesn't fit on the disk or
-exceeds 64 GiB, or more than 200,000 entries.
+paths, `..`, links that lead outside, also through other links) or that
+contain device files are refused (`unsafe_archive`), and so are links that
+form a loop or can't be resolved reliably. The unpacked files are checked once
+more before they are published; a problem found there is reported as
+`verification_failed` when extracting. An unpacked size that doesn't fit on
+the disk or exceeds 64 GiB, and more than 200,000 entries, are refused too.
+7-Zip itself refuses many links containing `..` in password-protected
+archives, including harmless ones.
 
 ### Converting archives
 
@@ -350,6 +359,14 @@ transmute-files convert photos.rar --to 7z --level maximum
 
 Any readable container converts to any writable one. RAR can be read but not
 written. Hard links can't go into ZIP or 7z; use a TAR format.
+
+**A converted archive may not extract.** Conversion checks links against the
+top of the archive, extraction against the folder it is about to publish. When
+an archive holds a single folder, only that folder is published, so a link in
+it that leads to the archive's top points outside. Example: a TAR with
+`project/notes.txt` and a link `project/top -> ..` converts to ZIP, but
+extracting the TAR or the ZIP is refused (`verification_failed`). Version
+0.6.0 does the same.
 
 ### Encrypted archives
 
@@ -518,7 +535,7 @@ reports `start` and `file` events.
 ## Cancelling
 
 Press Ctrl-C, or send `SIGINT` or `SIGTERM`. The running tool is stopped,
-its partial output is removed, the remaining files are reported as
+its temporary folder is removed, the remaining files are reported as
 `not_started`, and the exit status is 130. Finished results are kept.
 
 ## JSON output

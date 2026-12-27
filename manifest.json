@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.neur0sp1cy.transmute.files",
   "name": "TRANSMUTE Files",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "author": "neur0sp1cy",
   "license": "MIT",
   "description": "Local file conversion from the bar: images, audio, video, documents and archives, with the conversion engine included",
