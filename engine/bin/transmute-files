@@ -1,0 +1,39 @@
+#!/usr/bin/python3 -I
+"""TRANSMUTE Files engine launcher, bundled with the Omarchy plugin.
+
+Runs the stdlib-only engine in ``../lib`` with the system Python (Omarchy
+depends on ``python``). ``-I`` (isolated mode) ignores PYTHON* environment
+variables, the user's site-packages and the current directory, so other
+Python software can neither affect the engine nor be affected by it.
+Bytecode is cached under ``$XDG_CACHE_HOME/transmute/files/pycache``, never
+inside the plugin folder (which is a git checkout).
+
+Keep this file compatible with old Python versions: it must be able to say
+"Python is too old" instead of failing with a syntax error.
+"""
+import os
+import sys
+
+if sys.version_info < (3, 11):
+    found = "%d.%d" % sys.version_info[:2]
+    message = "TRANSMUTE Files needs Python 3.11 or newer; this system has Python " + found
+    if "--json" in sys.argv[1:]:
+        sys.stdout.write('{"ok": false, "command": null, "error": {"code": "python_unsupported", '
+                         '"message": "' + message + '", "hint": "update the system: sudo pacman -Syu"}}\n')
+    else:
+        sys.stderr.write("transmute-files: error: " + message + "\n")
+    sys.exit(5)
+
+_engine = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(_engine, "lib"))
+
+_cache = os.environ.get("XDG_CACHE_HOME", "")
+if not os.path.isabs(_cache):
+    _cache = os.path.join(os.path.expanduser("~"), ".cache")
+sys.pycache_prefix = os.path.join(_cache, "transmute", "files", "pycache")
+if "uninstall" in sys.argv[1:]:
+    sys.dont_write_bytecode = True  # don't re-create the cache that uninstall removes
+
+from transmute_files.cli import main  # noqa: E402
+
+sys.exit(main())

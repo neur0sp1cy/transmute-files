@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.neur0sp1cy.transmute.files",
+  "name": "TRANSMUTE Files",
+  "version": "0.6.0",
+  "author": "neur0sp1cy",
+  "license": "MIT",
+  "description": "Local file conversion from the bar: images, audio, video, documents and archives, with the conversion engine included",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "TRANSMUTE Files",
+    "description": "Quick conversion popup with an expanded ledger and inspector dashboard",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "cliPath": ""
+    },
+    "schema": [
+      {
+        "key": "cliPath",
+        "type": "path",
+        "label": "transmute-files executable",
+        "defaultValue": "",
+        "description": "Leave empty to use the engine included with the plugin, or give the absolute path of another transmute-files"
+      }
+    ]
+  }
+}
